@@ -111,4 +111,20 @@ using payload_t = T::payload_type;
 template<is_many T>
 using many_element_t = T::frame_type;
 
+
+/**
+ * @brief Checks whether the size of the message can be obtained either in compile time (wirable_class) or runtime (can
+ * be constructed form std::span of bytes)
+ *
+ * Satisfied when, the size of `T` in can be determined. This is one of three cases:
+ * 1- The type is wirable; the size can be obtained in compile time.
+ * 2- The type is empty; the size can be obtained in compile time.
+ * 3- The type can be constructed form a span of bytes; the size can be obtained in runtime.
+ *
+ * @tparam T Message type to be processed
+ */
+template<typename T>
+concept extractable_size = wirable<T> or explicitly_empty<T> or std::constructible_from<T, std::span<std::byte const>>;
+
+
 } // namespace rbe::frames
