@@ -3599,6 +3599,7 @@ struct candidate_list<T...> {
   static constexpr auto contains(candidate_index const index) -> bool { return std::to_underlying(index) < count; }
 };
 
+
 } // namespace rbe::frames::detail
 
 // ===== rbe/frames/dsrl/concepts.hpp =====
@@ -3669,165 +3670,6 @@ template<typename T>
 concept unmatched = detail::specialization_of(^^T, ^^frames::detail::unmatched);
 
 } // namespace rbe
-
-// --- STD ---
-
-namespace rbe::frames::dsrl::detail {
-
-// rbe::dsrl::proxy<T> requires wirable T, which no empty type ever satisfies can_substitute
-// so it needs to be checked first
-// clang-format off
-consteval auto is_proxy_invocable(std::meta::info candidate, std::meta::info overload) -> bool {
-  return can_substitute(^^rbe::dsrl::proxy, {candidate})
-     and rbe::detail::invoke_concept(^^std::invocable, {overload, substitute(^^rbe::dsrl::proxy, {candidate})});
-}
-
-consteval auto is_match_invocable(std::meta::info candidate, std::meta::info overload) -> bool {
-  overload  = add_lvalue_reference(overload);
-  candidate = rbe::detail::normalize_type(candidate);
-  return is_proxy_invocable(candidate, overload)
-      or rbe::detail::invoke_concept(^^std::invocable, {overload, candidate});
-}
-
-consteval auto is_ambiguous_match(std::meta::info candidate, std::meta::info overload) -> bool {
-  overload  = add_lvalue_reference(overload);
-  candidate = rbe::detail::normalize_type(candidate);
-  return is_proxy_invocable(candidate, overload)
-     and rbe::detail::invoke_concept(^^std::invocable, {overload, candidate});
-}
-
-consteval auto is_bad_empty_match(std::meta::info candidate, std::meta::info overload) {
-  overload  = add_lvalue_reference(overload);
-  candidate = rbe::detail::normalize_type(candidate);
-  return rbe::detail::invoke_concept(^^rbe::explicitly_empty, {candidate})
-     and is_proxy_invocable(candidate, overload)
-     and not rbe::detail::invoke_concept(^^std::invocable, {overload, candidate});
-}
-
-// clang-format on
-
-consteval auto normalize_overload_type(std::meta::info const type) {
-  if (rbe::detail::specialization_of(type, ^^rbe::dsrl::proxy)) {
-    return rbe::detail::normalize_type(rbe::detail::member_alias_of(type, "value_type"));
-  }
-  return type;
-}
-
-/// The parameter type of `closure`'s call operator, or nullopt if it is a generic (templated) call
-/// operator -- e.g. `[](rbe::unmatched auto) {}` matches by concept rather than by a single fixed type,
-/// so it has nothing we can check against `CandidateList::types`
-consteval auto overload_parameter_type_of(std::meta::info const closure) -> std::optional<std::meta::info> {
-  for (auto const member: members_of(closure, rbe::detail::default_context)) {
-    if (is_function(member) and not is_function_template(member) and is_operator_function(member) and
-        operator_of(member) == std::meta::op_parentheses) {
-      if (auto const params = parameters_of(member); params.size() == 1) {
-        return type_of(params[0]);
-      }
-    }
-  }
-  return std::nullopt;
-}
-
-/// The closure types composing `overload` -- its own template arguments if it is a `rbe::overload<Args...>`,
-/// or `overload` itself for a lone callback
-consteval auto closures_of(std::meta::info const overload) -> std::vector<std::meta::info> {
-  if (rbe::detail::specialization_of(overload, ^^rbe::overload)) {
-    return template_arguments_of(overload) | std::ranges::to<std::vector>();
-  }
-  return {overload};
-}
-
-template<class Overload, class CandidateList>
-consteval auto handled_types() -> std::vector<std::meta::info> {
-  return CandidateList::types // all candidates
-         | std::views::filter(std::bind_back(is_match_invocable, ^^Overload)) // we filter in matches
-         | std::ranges::to<std::vector>(); // to vector
-}
-
-/// Throwing diagnostic for why `Overload` fails to be a valid `any_dispatcher` for `CandidateList`
-template<typename Overload, typename CandidateList>
-consteval auto diagnose_any_dispatcher() -> void {
-  using id_type = CandidateList::id_type;
-
-  // every overload set must be able to handle ids outside of `CandidateList`
-  if (not std::invocable<Overload&, frames::detail::unmatched<id_type>>) {
-    throw std::invalid_argument(
-        "overload set must contain a fallback callback (invocable with the observed id, or with no "
-        "arguments at all) to handle unrecognized messages"
-    );
-  }
-
-  // every non-generic callback must target one of the candidates (or the unmatched fallback) --
-  // a callback for a type outside of CandidateList is otherwise silently dead code
-  auto overload_types = handled_types<Overload, CandidateList>();
-  for (auto const closure: closures_of(^^Overload)) {
-    auto const param_type = overload_parameter_type_of(closure);
-    if (not param_type) {
-      continue; // generic call operator -- nothing fixed to check
-    }
-    auto const message_type = normalize_overload_type(rbe::detail::normalize_type(*param_type));
-    // clang-format off
-    if (not rbe::detail::invoke_concept(^^rbe::unmatched, {message_type})
-        and not std::ranges::contains(CandidateList::types, message_type)) {
-      //clang-format on
-      throw std::invalid_argument(
-          "overload set contains a callback for '" + std::string(display_string_of(message_type)) +
-          "', which is not one of the candidate message types. Check for a typo, or a stale overload "
-          "left over after removing it from the candidate list"
-      );
-    }
-  }
-
-  // explicitly empty candidates carry no data to defer, so they must be handled eagerly (T), never
-  // through rbe::dsrl::proxy<T>
-  auto is_bad_empty_candidate = std::bind_back(is_bad_empty_match, ^^Overload);
-  for (auto candidate: overload_types | std::views::filter(is_bad_empty_candidate)) {
-    throw std::invalid_argument(
-        "message type '" + std::string(display_string_of(candidate)) +
-        "' is annotated rbe::empty and is handled through rbe::dsrl::proxy<T> -- an empty type carries no data to "
-        "defer, so it must be handled by its eager form (T) instead: replace the rbe::dsrl::proxy<" +
-        std::string(display_string_of(candidate)) + "> overload with one taking '" +
-        std::string(display_string_of(candidate)) + "' by value"
-    );
-  }
-
-  // a candidate must be handled by exactly one of its two forms -- invocable with both rbe::dsrl::proxy<T> (lazy)
-  // and T (eager) leaves it unclear which one dispatch_matched should pick
-  auto is_ambiguous_candidate = std::bind_back(is_ambiguous_match, ^^Overload);
-  for (auto candidate: CandidateList::types | std::views::filter(is_ambiguous_candidate)) {
-    throw std::invalid_argument(
-        "overload set is ambiguous for message type '" + std::string(display_string_of(candidate)) +
-        "': it is invocable with both its rbe::dsrl::lazy (rbe::dsrl::proxy<T>) and rbe::dsrl::eager (T) form -- keep only one"
-    );
-  }
-}
-
-template<class Overload, rbe::unmatched T>
-constexpr auto dispatch_unmatched(Overload&& overload_set, T&& unmatched) -> decltype(auto) {
-  return std::invoke(std::forward<Overload>(overload_set), std::forward<T>(unmatched));
-}
-
-/// Called once `CandidateType` is known to be the candidate matching the observed id -- what's left is
-/// purely a compile-time overload resolution: `overload_set` may take either `rbe::dsrl::proxy<CandidateType>` (lazy) or
-/// `CandidateType` itself (eager), and whichever it's invocable with is used (both can't apply at once --
-/// `message_dispatcher` already rules that out), or it falls back to `dispatch_unmatched` if it's
-/// invocable with neither.
-template<class CandidateType, class Overload>
-constexpr auto dispatch_matched(Overload overload_set, std::span<std::byte const> buffer) -> decltype(auto) {
-  // NOTE: explicitly_empty needs to be first otherwise rbe::dsrl::proxy<CandidateType>  would fail the compilation
-  if constexpr (explicitly_empty<CandidateType>) {
-    return std::invoke(std::forward<Overload>(overload_set), CandidateType {});
-  }
-  else if constexpr (std::invocable<Overload&, rbe::dsrl::proxy<CandidateType>>) {
-    return std::invoke(std::forward<Overload>(overload_set), rbe::deserialize<CandidateType>(buffer, rbe::dsrl::lazy));
-  }
-  else if constexpr (std::invocable<Overload&, CandidateType>) {
-    return std::invoke(std::forward<Overload>(overload_set), rbe::deserialize<CandidateType>(buffer, rbe::dsrl::eager));
-  }
-}
-
-
-} // namespace rbe::frames::dsrl::detail
 
 // ===== rbe/frames/frame_concepts.hpp =====
 
@@ -4006,7 +3848,226 @@ using payload_t = T::payload_type;
 template<is_many T>
 using many_element_t = T::frame_type;
 
+
+/**
+ * @brief Checks whether the size of the message can be obtained for a type that can be constructed using a std::span of
+ * bytes and whose size can be obtained using .size();
+ * @tparam T Message type to be processed
+ */
+template<typename T>
+concept not_wirable_extractable_size = requires(T t) {
+  requires std::constructible_from<T, std::span<std::byte const>>;
+  { t.size() } -> std::convertible_to<std::size_t>;
+};
+
+/**
+ * @brief Checks whether the size of the message can be obtained either in compile time (wirable_class) or runtime (can
+ * be constructed form std::span of bytes)
+ *
+ * Satisfied when, the size of `T` in can be determined. This is one of three cases:
+ * 1- The type is wirable; the size can be obtained in compile time.
+ * 2- The type is empty; the size can be obtained in compile time.
+ * 3- The type can be constructed form a span of bytes; the size can be obtained in runtime with .size().
+ *
+ * @tparam T Message type to be processed
+ */
+template<typename T>
+concept extractable_size = wirable_class_payload<T> or not_wirable_extractable_size<T>;
+
+
 } // namespace rbe::frames
+
+// --- STD ---
+
+namespace rbe::frames::dsrl::detail {
+
+// rbe::dsrl::proxy<T> requires wirable T, which no empty type ever satisfies can_substitute
+// so it needs to be checked first
+// clang-format off
+consteval auto is_proxy_invocable(std::meta::info candidate, std::meta::info overload) -> bool {
+  return can_substitute(^^rbe::dsrl::proxy, {candidate})
+     and rbe::detail::invoke_concept(^^std::invocable, {overload, substitute(^^rbe::dsrl::proxy, {candidate})});
+}
+
+consteval auto is_match_invocable(std::meta::info candidate, std::meta::info overload) -> bool {
+  overload  = add_lvalue_reference(overload);
+  candidate = rbe::detail::normalize_type(candidate);
+  return is_proxy_invocable(candidate, overload)
+      or rbe::detail::invoke_concept(^^std::invocable, {overload, candidate});
+}
+
+consteval auto is_ambiguous_match(std::meta::info candidate, std::meta::info overload) -> bool {
+  overload  = add_lvalue_reference(overload);
+  candidate = rbe::detail::normalize_type(candidate);
+  return is_proxy_invocable(candidate, overload)
+     and rbe::detail::invoke_concept(^^std::invocable, {overload, candidate});
+}
+
+consteval auto is_bad_empty_match(std::meta::info candidate, std::meta::info overload) {
+  overload  = add_lvalue_reference(overload);
+  candidate = rbe::detail::normalize_type(candidate);
+  return rbe::detail::invoke_concept(^^rbe::explicitly_empty, {candidate})
+     and is_proxy_invocable(candidate, overload)
+     and not rbe::detail::invoke_concept(^^std::invocable, {overload, candidate});
+}
+
+// clang-format on
+
+consteval auto normalize_overload_type(std::meta::info const type) {
+  if (rbe::detail::specialization_of(type, ^^rbe::dsrl::proxy)) {
+    return rbe::detail::normalize_type(rbe::detail::member_alias_of(type, "value_type"));
+  }
+  return type;
+}
+
+/// The parameter type of `closure`'s call operator, or nullopt if it is a generic (templated) call
+/// operator -- e.g. `[](rbe::unmatched auto) {}` matches by concept rather than by a single fixed type,
+/// so it has nothing we can check against `CandidateList::types`
+consteval auto overload_parameter_type_of(std::meta::info const closure) -> std::optional<std::meta::info> {
+  for (auto const member: members_of(closure, rbe::detail::default_context)) {
+    if (is_function(member) and not is_function_template(member) and is_operator_function(member) and
+        operator_of(member) == std::meta::op_parentheses) {
+      if (auto const params = parameters_of(member); params.size() == 1) {
+        return type_of(params[0]);
+      }
+    }
+  }
+  return std::nullopt;
+}
+
+/// The closure types composing `overload` -- its own template arguments if it is a `rbe::overload<Args...>`,
+/// or `overload` itself for a lone callback
+consteval auto closures_of(std::meta::info const overload) -> std::vector<std::meta::info> {
+  if (rbe::detail::specialization_of(overload, ^^rbe::overload)) {
+    return template_arguments_of(overload) | std::ranges::to<std::vector>();
+  }
+  return {overload};
+}
+
+template<class Overload, class CandidateList>
+consteval auto handled_types() -> std::vector<std::meta::info> {
+  return CandidateList::types // all candidates
+         | std::views::filter(std::bind_back(is_match_invocable, ^^Overload)) // we filter in matches
+         | std::ranges::to<std::vector>(); // to vector
+}
+
+
+/// Function that throws if the given type does not satisfy the extractable_size concept. This function informs of the
+/// name of the type that fails the check on the throw message
+template<typename CandidateType>
+consteval auto candidate_extractable_size_check() -> void {
+  if (not extractable_size<CandidateType>) {
+    throw std::invalid_argument(
+        std::string("The candidate type ") + std::string(std::meta::display_string_of(^^CandidateType)) +
+        " does not satisfy the extractable_size concept."
+    );
+  }
+}
+
+/// Function that throws if at least one if the given types does not satisfy the extractable_size concept. This function
+/// informs of the name of the type that fails the check on the throw message
+template<typename CandidateTypeList>
+consteval auto candidate_list_extractable_size_check() -> void {
+  template for (constexpr auto candidate_type: CandidateTypeList::types) {
+    candidate_extractable_size_check<typename[:candidate_type:]>();
+  }
+}
+
+/// Throwing diagnostic for why `Overload` fails to be a valid `any_dispatcher` for `CandidateList`
+template<typename Overload, typename CandidateList>
+consteval auto diagnose_any_dispatcher() -> void {
+  using id_type = CandidateList::id_type;
+
+  // every candidate must be either wirable or constructible by a std::span of bytes. Otherwise, its size cannot be
+  // obtained easily
+  candidate_list_extractable_size_check<CandidateList>();
+
+  // every overload set must be able to handle ids outside of `CandidateList`
+  if (not std::invocable<Overload&, frames::detail::unmatched<id_type>>) {
+    throw std::invalid_argument(
+        "overload set must contain a fallback callback (invocable with the observed id, or with no "
+        "arguments at all) to handle unrecognized messages"
+    );
+  }
+
+  // every non-generic callback must target one of the candidates (or the unmatched fallback) --
+  // a callback for a type outside of CandidateList is otherwise silently dead code
+  auto overload_types = handled_types<Overload, CandidateList>();
+  for (auto const closure: closures_of(^^Overload)) {
+    auto const param_type = overload_parameter_type_of(closure);
+    if (not param_type) {
+      continue; // generic call operator -- nothing fixed to check
+    }
+    auto const message_type = normalize_overload_type(rbe::detail::normalize_type(*param_type));
+    // clang-format off
+    if (not rbe::detail::invoke_concept(^^rbe::unmatched, {message_type})
+        and not std::ranges::contains(CandidateList::types, message_type)) {
+      //clang-format on
+      throw std::invalid_argument(
+          "overload set contains a callback for '" + std::string(display_string_of(message_type)) +
+          "', which is not one of the candidate message types. Check for a typo, or a stale overload "
+          "left over after removing it from the candidate list"
+      );
+    }
+  }
+
+  // explicitly empty candidates carry no data to defer, so they must be handled eagerly (T), never
+  // through rbe::dsrl::proxy<T>
+  auto is_bad_empty_candidate = std::bind_back(is_bad_empty_match, ^^Overload);
+  for (auto candidate: overload_types | std::views::filter(is_bad_empty_candidate)) {
+    throw std::invalid_argument(
+        "message type '" + std::string(display_string_of(candidate)) +
+        "' is annotated rbe::empty and is handled through rbe::dsrl::proxy<T> -- an empty type carries no data to "
+        "defer, so it must be handled by its eager form (T) instead: replace the rbe::dsrl::proxy<" +
+        std::string(display_string_of(candidate)) + "> overload with one taking '" +
+        std::string(display_string_of(candidate)) + "' by value"
+    );
+  }
+
+  // a candidate must be handled by exactly one of its two forms -- invocable with both rbe::dsrl::proxy<T> (lazy)
+  // and T (eager) leaves it unclear which one dispatch_matched should pick
+  auto is_ambiguous_candidate = std::bind_back(is_ambiguous_match, ^^Overload);
+  for (auto candidate: CandidateList::types | std::views::filter(is_ambiguous_candidate)) {
+    throw std::invalid_argument(
+        "overload set is ambiguous for message type '" + std::string(display_string_of(candidate)) +
+        "': it is invocable with both its rbe::dsrl::lazy (rbe::dsrl::proxy<T>) and rbe::dsrl::eager (T) form -- keep only one"
+    );
+  }
+}
+
+template<class Overload, rbe::unmatched T>
+constexpr auto dispatch_unmatched(Overload&& overload_set, T&& unmatched) -> decltype(auto) {
+  return std::invoke(std::forward<Overload>(overload_set), std::forward<T>(unmatched));
+}
+
+
+/// Called once `CandidateType` is known to be the candidate matching the observed id -- what's left is
+/// purely a compile-time overload resolution: `overload_set` may take either `rbe::dsrl::proxy<CandidateType>` (lazy),
+/// `CandidateType` itself (eager), the type's constructor if the type is not wireable, and whichever it's invocable with is used (both can't apply at once --
+/// `message_dispatcher` already rules that out), or it falls back to `dispatch_unmatched` if it's
+/// invocable with neither.
+template<class CandidateType, class Overload>
+constexpr auto dispatch_matched(Overload overload_set, std::span<std::byte const> buffer) -> decltype(auto) {
+
+  // Done in compile time; if this check fails, we cannot dispatch
+  candidate_extractable_size_check<CandidateType>();
+
+  // NOTE: explicitly_empty needs to be first otherwise rbe::dsrl::proxy<CandidateType>  would fail the compilation
+  if constexpr (explicitly_empty<CandidateType>) {
+    return std::invoke(std::forward<Overload>(overload_set), CandidateType {});
+  }
+  else if constexpr (std::invocable<Overload&, rbe::dsrl::proxy<CandidateType>>) {
+    return std::invoke(std::forward<Overload>(overload_set), rbe::deserialize<CandidateType>(buffer, rbe::dsrl::lazy));
+  }
+  else if constexpr (std::invocable<Overload&, CandidateType>) {
+    return std::invoke(std::forward<Overload>(overload_set), rbe::deserialize<CandidateType>(buffer, rbe::dsrl::eager));
+  } else if constexpr (std::constructible_from<CandidateType, std::span<std::byte const>>) { 
+    std::invoke(std::forward<Overload>(overload_set),CandidateType{buffer});
+  }
+}
+
+
+} // namespace rbe::frames::dsrl::detail
 
 // --- STD ---
 
@@ -4089,7 +4150,18 @@ concept any_dispatcher = rbe::detail::no_throw(detail::diagnose_any_dispatcher<O
 
 namespace rbe::frames::dsrl {
 
-template<frames::wirable_class_payload... Args>
+
+/// @brief Determines whether all the candidate types passed as variadic parameters are wirable
+/// @tparam CandidateTypes: The types upon which the check will be performed. They must satisfy the
+/// frames::extractable_size concept
+/// @return `true` if all the candidates are wirable. `false` otherwise.
+template<frames::extractable_size... CandidateTypes>
+consteval auto are_candidates_wirable() -> bool {
+  return (wirable_class_payload<CandidateTypes> and ...);
+}
+
+
+template<frames::extractable_size... Args>
 class any : public frames::detail::any_tag {
 public:
   using candidates  = frames::detail::candidate_list<Args...>;
@@ -4214,8 +4286,23 @@ public:
 
   [[nodiscard]] constexpr auto known_id() const -> bool { return candidates::contains(index_); }
 
-  /// How many bytes this any holds: the candidate's size for a known id, the rest of the buffer for an unknown one
-  [[nodiscard]] constexpr auto size() const -> size_type { return data_.size(); }
+
+  [[nodiscard]] constexpr auto size() const -> size_type {
+    // If we know all candidates are wirable, we don't need to dispatch
+    if constexpr (are_candidates_wirable<Args...>()) {
+      return data_.size();
+    }
+    else {
+      // Mixed list: wirable and empty candidates know their size at compile time, the others must be asked.
+      return match(
+          [this](wirable_payload auto const&) -> size_type { return data_.size(); },
+          [](not_wirable_extractable_size auto const& candidate) -> size_type {
+            return static_cast<size_type>(candidate.size());
+          },
+          [this](rbe::unmatched auto) -> size_type { return data_.size(); }
+      );
+    }
+  }
 
   [[nodiscard]] constexpr auto data() const -> std::byte const* { return data_.data(); }
 
@@ -4259,11 +4346,18 @@ private:
 
   /// Narrowing counterpart of length_of(), narrow contract: data must hold the candidate whole
   [[nodiscard]] static constexpr auto trim_to(index_type const index, buffer_type const data) -> buffer_type {
-    if (not candidates::contains(index)) {
-      return data;
+
+
+    if constexpr (are_candidates_wirable<Args...>()) {
+      // If index is not cached; we don't have enough information to perform a trim
+      if (not candidates::contains(index)) {
+        return data;
+      }
+      assert(candidates::wire_size[std::to_underlying(index)] <= data.size());
+      return data.first(candidates::wire_size[std::to_underlying(index)]);
     }
-    assert(candidates::wire_size[std::to_underlying(index)] <= data.size());
-    return data.first(candidates::wire_size[std::to_underlying(index)]);
+    // We cannot trim if the size is known at runtime; we assume the buffer already contains the exact size needed
+    return data;
   }
 
   id_type id_;

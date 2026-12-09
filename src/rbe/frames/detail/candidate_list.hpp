@@ -176,4 +176,5 @@ struct candidate_list<T...> {
   static constexpr auto contains(candidate_index const index) -> bool { return std::to_underlying(index) < count; }
 };
 
+
 } // namespace rbe::frames::detail
