@@ -18,6 +18,7 @@
 #include <rbe/core/memory_layout.hpp>
 #include <rbe/core/wirable_concepts.hpp>
 #include <rbe/dsrl/proxy.hpp>
+#include <rbe/frames/frame_concepts.hpp>
 
 // --- STD ---
 #include <algorithm>
@@ -140,6 +141,19 @@ struct candidate_list {
   consteval { diagnose_compatible_candidates<rbe::id_type_of<T...[0]>>(std::array {^^T...}); }
 };
 
+/**
+ * @brief Returns the wire size of a given type if it is wirable. Returns 0 otherwise.
+ */
+template<typename T>
+consteval std::size_t get_wire_size_if_wirable() {
+
+  if constexpr (wirable_payload<T>) {
+    return rbe::wire_size_of<T>();
+  }
+  return 0UL;
+}
+
+
 template<identifiable... T>
   requires(compatible_candidates<T...>)
 struct candidate_list<T...> {
@@ -149,11 +163,11 @@ struct candidate_list<T...> {
   static constexpr auto types = std::array {^^T...};
   static constexpr auto ids   = std::array {rbe::id_of<T>()...};
 
-  // NOTE: for now rbe only supports fixed-size wirables,
-  // so we can store their sizes in a constexpr array
-  // However keep in mind that in the future this will change
-  static constexpr auto wire_size = std::array {rbe::wire_size_of<T>()...};
-  static constexpr auto count     = sizeof...(T);
+  static constexpr auto wire_size     = std::array {get_wire_size_if_wirable<T>()...};
+  static constexpr auto count         = sizeof...(T);
+  static constexpr auto types_wirable = std::array {
+    wirable_payload<T>...,
+  };
 
   // NOTE: For now I believe linear search is fine, this allow us to
   // tell the user to specify first in the list the most common candidates
