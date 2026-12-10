@@ -23,7 +23,9 @@
 #pragma once
 
 // --- Includes ---
+#include <rbe/core/detail/introspection.hpp>
 #include <rbe/core/wirable_concepts.hpp>
+#include <rbe/dsrl/proxy.hpp>
 #include <rbe/frames/detail/base_tags.hpp>
 #include <rbe/frames/frame_delimiting_tags.hpp>
 
@@ -120,6 +122,8 @@ using many_element_t = T::frame_type;
  */
 template<typename T>
 concept not_wirable_extractable_size = requires(T t) {
+  requires not wirable_payload<T>;
+  requires not rbe::detail::specialization_of(^^T, ^^rbe::dsrl::proxy);
   requires std::constructible_from<T, std::span<std::byte const>>;
   { t.size() } -> std::convertible_to<std::size_t>;
 };

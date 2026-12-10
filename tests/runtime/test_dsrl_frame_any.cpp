@@ -18,6 +18,7 @@
 #include <rbe/core/memory_layout.hpp>
 #include <rbe/frames/dsrl/any.hpp>
 #include <rbe/frames/dsrl/any_unmatched.hpp>
+#include <rbe/frames/frame_concepts.hpp>
 
 //
 #include <optional>
@@ -87,6 +88,30 @@ constexpr auto any_with_empty_type() {
   RBE_CHECK_EQ(any.data(), buffer.data());
   RBE_CHECK(any.as_span().empty());
 }
+
+
+constexpr auto any_with_nonwirable_type() {
+  any_test_with_nonwirable any {8, buffer};
+
+  RBE_CHECK_FALSE(any.is<msg_1>());
+  RBE_CHECK_FALSE(any.is<msg_2>());
+  RBE_CHECK(any.is<msg_nonwirable>());
+  RBE_CHECK(any.known_id());
+  RBE_CHECK(any.id() == 8);
+  RBE_CHECK(any.as<msg_1>() == std::nullopt);
+  RBE_CHECK(any.as<msg_2>() == std::nullopt);
+
+
+  RBE_CHECK(any.size() == buffer.size());
+  RBE_CHECK_EQ(any.data(), buffer.data());
+
+  RBE_CHECK(any.as_span().size() == buffer.size());
+  RBE_CHECK(any.as_span().data() == buffer.data());
+
+  RBE_CHECK(rbe::frames::not_wirable_extractable_size<msg_nonwirable>);
+  RBE_CHECK(not rbe::wirable<msg_nonwirable>);
+}
+
 
 constexpr auto match_known_id() {
   any_test any {0, buffer};
@@ -193,14 +218,39 @@ constexpr auto match_with_empty_types() {
   );
 }
 
+constexpr auto match_with_nonwirable_types() {
+
+  any_test_with_nonwirable any {1, buffer};
+  any.match(
+      [](msg_1 const&) { RBE_FAIL("Should not match msg_1"); }, //
+      [&any](msg_2 const&) { RBE_CHECK(any.size() != 0); }, //
+      [](msg_nonwirable const&) { RBE_FAIL("Should not match msg_nonwirable"); },
+      [](rbe::unmatched auto /**/) { RBE_FAIL("Should not match unknown id"); }
+  );
+
+  auto const size_msg_2 = any.size();
+
+  any = {8, buffer}; // 8 is the id of nonwirable message
+  any.match(
+      [](msg_1 const&) { RBE_FAIL("Should not match msg_1"); },
+      [](msg_2 const&) { RBE_FAIL("Should not match msg_2"); }, //
+      [&any](msg_nonwirable const&) { RBE_CHECK(any.size() != 0); },
+      [](rbe::unmatched auto /**/) { RBE_FAIL("Should not match unknown id"); }
+  );
+
+  RBE_CHECK(size_msg_2 == any.size());
+}
+
 
 TEST_SUITE("dsrl_frame_any") {
   RBE_TEST_CASE("dsrl_frame_any - identity_accessors", identity_accessors);
   RBE_TEST_CASE("dsrl_frame_any - unknown_id", unknown_id);
   RBE_TEST_CASE("dsrl_frame_any - match_known_id", match_known_id);
   RBE_TEST_CASE("dsrl_frame_any - match_known_id", match_unknown_id);
-  RBE_TEST_CASE("dsrl_frame_any - any_with_empty_type", any_with_empty_type)
-  RBE_TEST_CASE("dsrl_frame_any - match_with_empty_types", match_with_empty_types)
+  RBE_TEST_CASE("dsrl_frame_any - any_with_empty_type", any_with_empty_type);
+  RBE_TEST_CASE("dsrl_frame_any - any_with_nonwirable_type", any_with_nonwirable_type);
+  RBE_TEST_CASE("dsrl_frame_any - match_with_empty_types", match_with_empty_types);
+  RBE_TEST_CASE("dsrl_frame_any - match_with_nonwirable_types", match_with_nonwirable_types);
 }
 
 } // namespace

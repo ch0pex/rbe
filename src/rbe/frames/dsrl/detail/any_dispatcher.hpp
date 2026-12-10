@@ -206,15 +206,16 @@ constexpr auto dispatch_matched(Overload overload_set, std::span<std::byte const
   // NOTE: explicitly_empty needs to be first otherwise rbe::dsrl::proxy<CandidateType>  would fail the compilation
   if constexpr (explicitly_empty<CandidateType>) {
     return std::invoke(std::forward<Overload>(overload_set), CandidateType {});
+  } //We have to check the case for nonwirable first. Otherwise we may try to deserialize a nonwirable
+   else if constexpr (not_wirable_extractable_size<CandidateType>){
+    return std::invoke(std::forward<Overload>(overload_set), CandidateType{buffer});
   }
   else if constexpr (std::invocable<Overload&, rbe::dsrl::proxy<CandidateType>>) {
     return std::invoke(std::forward<Overload>(overload_set), rbe::deserialize<CandidateType>(buffer, rbe::dsrl::lazy));
   }
   else if constexpr (std::invocable<Overload&, CandidateType>) {
     return std::invoke(std::forward<Overload>(overload_set), rbe::deserialize<CandidateType>(buffer, rbe::dsrl::eager));
-  } else if constexpr (std::constructible_from<CandidateType, std::span<std::byte const>>) { 
-    std::invoke(std::forward<Overload>(overload_set),CandidateType{buffer});
-  }
+  } 
 }
 
 
