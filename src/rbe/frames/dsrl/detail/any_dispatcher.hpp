@@ -11,7 +11,6 @@
 #pragma once
 
 // --- Includes ---
-#include <ranges>
 #include <rbe/annotations/empty.hpp>
 #include <rbe/core/detail/invoke_concept.hpp>
 #include <rbe/core/overload_set.hpp>
@@ -19,14 +18,17 @@
 #include <rbe/dsrl/proxy.hpp>
 #include <rbe/dsrl/tags.hpp>
 #include <rbe/frames/dsrl/any_unmatched.hpp>
+#include <rbe/frames/frame_concepts.hpp>
+#include "rbe/core/detail/introspection.hpp"
 
 // --- STD ---
 #include <concepts>
+#include <meta>
 #include <optional>
+#include <ranges>
 #include <span>
 #include <stdexcept>
 #include <string>
-#include "rbe/core/detail/introspection.hpp"
 
 namespace rbe::frames::dsrl::detail {
 
@@ -100,10 +102,36 @@ consteval auto handled_types() -> std::vector<std::meta::info> {
          | std::ranges::to<std::vector>(); // to vector
 }
 
+
+/// Function that throws if the given type does not satisfy the extractable_size concept. This function informs of the
+/// name of the type that fails the check on the throw message
+template<typename CandidateType>
+consteval auto candidate_extractable_size_check() -> void {
+  if (not extractable_size<CandidateType>) {
+    throw std::invalid_argument(
+        std::string("The candidate type ") + std::string(std::meta::display_string_of(^^CandidateType)) +
+        " does not satisfy the extractable_size concept."
+    );
+  }
+}
+
+/// Function that throws if at least one if the given types does not satisfy the extractable_size concept. This function
+/// informs of the name of the type that fails the check on the throw message
+template<typename CandidateTypeList>
+consteval auto candidate_list_extractable_size_check() -> void {
+  template for (constexpr auto candidate_type: CandidateTypeList::types) {
+    candidate_extractable_size_check<typename[:candidate_type:]>();
+  }
+}
+
 /// Throwing diagnostic for why `Overload` fails to be a valid `any_dispatcher` for `CandidateList`
 template<typename Overload, typename CandidateList>
 consteval auto diagnose_any_dispatcher() -> void {
   using id_type = CandidateList::id_type;
+
+  // every candidate must be either wirable or constructible by a std::span of bytes. Otherwise, its size cannot be
+  // obtained easily
+  candidate_list_extractable_size_check<CandidateList>();
 
   // every overload set must be able to handle ids outside of `CandidateList`
   if (not std::invocable<Overload&, frames::detail::unmatched<id_type>>) {
@@ -163,23 +191,31 @@ constexpr auto dispatch_unmatched(Overload&& overload_set, T&& unmatched) -> dec
   return std::invoke(std::forward<Overload>(overload_set), std::forward<T>(unmatched));
 }
 
+
 /// Called once `CandidateType` is known to be the candidate matching the observed id -- what's left is
-/// purely a compile-time overload resolution: `overload_set` may take either `rbe::dsrl::proxy<CandidateType>` (lazy) or
-/// `CandidateType` itself (eager), and whichever it's invocable with is used (both can't apply at once --
+/// purely a compile-time overload resolution: `overload_set` may take either `rbe::dsrl::proxy<CandidateType>` (lazy),
+/// `CandidateType` itself (eager), the type's constructor if the type is not wireable, and whichever it's invocable with is used (both can't apply at once --
 /// `message_dispatcher` already rules that out), or it falls back to `dispatch_unmatched` if it's
 /// invocable with neither.
 template<class CandidateType, class Overload>
 constexpr auto dispatch_matched(Overload overload_set, std::span<std::byte const> buffer) -> decltype(auto) {
+
+  // Done in compile time; if this check fails, we cannot dispatch
+  candidate_extractable_size_check<CandidateType>();
+
   // NOTE: explicitly_empty needs to be first otherwise rbe::dsrl::proxy<CandidateType>  would fail the compilation
   if constexpr (explicitly_empty<CandidateType>) {
     return std::invoke(std::forward<Overload>(overload_set), CandidateType {});
+  } //We have to check the case for nonwirable first. Otherwise we may try to deserialize a nonwirable
+   else if constexpr (not_wirable_extractable_size<CandidateType>){
+    return std::invoke(std::forward<Overload>(overload_set), CandidateType{buffer});
   }
   else if constexpr (std::invocable<Overload&, rbe::dsrl::proxy<CandidateType>>) {
     return std::invoke(std::forward<Overload>(overload_set), rbe::deserialize<CandidateType>(buffer, rbe::dsrl::lazy));
   }
   else if constexpr (std::invocable<Overload&, CandidateType>) {
     return std::invoke(std::forward<Overload>(overload_set), rbe::deserialize<CandidateType>(buffer, rbe::dsrl::eager));
-  }
+  } 
 }
 
 

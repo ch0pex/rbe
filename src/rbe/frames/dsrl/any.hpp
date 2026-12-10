@@ -33,7 +33,18 @@
 
 namespace rbe::frames::dsrl {
 
-template<frames::wirable_class_payload... Args>
+
+/// @brief Determines whether all the candidate types passed as variadic parameters are wirable
+/// @tparam CandidateTypes: The types upon which the check will be performed. They must satisfy the
+/// frames::extractable_size concept
+/// @return `true` if all the candidates are wirable. `false` otherwise.
+template<frames::extractable_size... CandidateTypes>
+consteval auto are_candidates_wirable() -> bool {
+  return (wirable_class_payload<CandidateTypes> and ...);
+}
+
+
+template<frames::extractable_size... Args>
 class any : public frames::detail::any_tag {
 public:
   using candidates  = frames::detail::candidate_list<Args...>;
@@ -158,8 +169,23 @@ public:
 
   [[nodiscard]] constexpr auto known_id() const -> bool { return candidates::contains(index_); }
 
-  /// How many bytes this any holds: the candidate's size for a known id, the rest of the buffer for an unknown one
-  [[nodiscard]] constexpr auto size() const -> size_type { return data_.size(); }
+
+  [[nodiscard]] constexpr auto size() const -> size_type {
+    // If we know all candidates are wirable, we don't need to dispatch
+    if constexpr (are_candidates_wirable<Args...>()) {
+      return data_.size();
+    }
+    else {
+      // Mixed list: wirable and empty candidates know their size at compile time, the others must be asked.
+      return match(
+          [this](wirable_payload auto const&) -> size_type { return data_.size(); },
+          [](not_wirable_extractable_size auto const& candidate) -> size_type {
+            return static_cast<size_type>(candidate.size());
+          },
+          [this](rbe::unmatched auto) -> size_type { return data_.size(); }
+      );
+    }
+  }
 
   [[nodiscard]] constexpr auto data() const -> std::byte const* { return data_.data(); }
 
@@ -203,11 +229,18 @@ private:
 
   /// Narrowing counterpart of length_of(), narrow contract: data must hold the candidate whole
   [[nodiscard]] static constexpr auto trim_to(index_type const index, buffer_type const data) -> buffer_type {
-    if (not candidates::contains(index)) {
-      return data;
+
+
+    if constexpr (are_candidates_wirable<Args...>()) {
+      // If index is not cached; we don't have enough information to perform a trim
+      if (not candidates::contains(index)) {
+        return data;
+      }
+      assert(candidates::wire_size[std::to_underlying(index)] <= data.size());
+      return data.first(candidates::wire_size[std::to_underlying(index)]);
     }
-    assert(candidates::wire_size[std::to_underlying(index)] <= data.size());
-    return data.first(candidates::wire_size[std::to_underlying(index)]);
+    // We cannot trim if the size is known at runtime; we assume the buffer already contains the exact size needed
+    return data;
   }
 
   id_type id_;

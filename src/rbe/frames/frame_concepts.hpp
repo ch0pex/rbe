@@ -23,7 +23,9 @@
 #pragma once
 
 // --- Includes ---
+#include <rbe/core/detail/introspection.hpp>
 #include <rbe/core/wirable_concepts.hpp>
+#include <rbe/dsrl/proxy.hpp>
 #include <rbe/frames/detail/base_tags.hpp>
 #include <rbe/frames/frame_delimiting_tags.hpp>
 
@@ -31,6 +33,7 @@
 #include <concepts>
 #include <cstddef>
 #include <span>
+#include <type_traits>
 #include "rbe/annotations/empty.hpp"
 
 namespace rbe::frames {
@@ -110,5 +113,34 @@ using payload_t = T::payload_type;
  */
 template<is_many T>
 using many_element_t = T::frame_type;
+
+
+/**
+ * @brief Checks whether the size of the message can be obtained for a type that can be constructed using a std::span of
+ * bytes and whose size can be obtained using .size();
+ * @tparam T Message type to be processed
+ */
+template<typename T>
+concept not_wirable_extractable_size = requires(T t) {
+  requires not wirable_payload<T>;
+  requires not rbe::detail::specialization_of(^^T, ^^rbe::dsrl::proxy);
+  requires std::constructible_from<T, std::span<std::byte const>>;
+  { t.size() } -> std::convertible_to<std::size_t>;
+};
+
+/**
+ * @brief Checks whether the size of the message can be obtained either in compile time (wirable_class) or runtime (can
+ * be constructed form std::span of bytes)
+ *
+ * Satisfied when, the size of `T` in can be determined. This is one of three cases:
+ * 1- The type is wirable; the size can be obtained in compile time.
+ * 2- The type is empty; the size can be obtained in compile time.
+ * 3- The type can be constructed form a span of bytes; the size can be obtained in runtime with .size().
+ *
+ * @tparam T Message type to be processed
+ */
+template<typename T>
+concept extractable_size = wirable_class_payload<T> or not_wirable_extractable_size<T>;
+
 
 } // namespace rbe::frames

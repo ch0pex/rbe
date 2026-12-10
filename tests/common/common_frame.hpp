@@ -93,9 +93,21 @@ struct[[ = rbe::little, = rbe::pack ]] IdAndBlockLengthHeader {
 template<typename T>
 concept msgs_1_and_2 = std::same_as<T, msg_1> or std::same_as<T, msg_2>;
 
+
+// A type that is not wirable (it holds a view, not the bytes) but whose size is extractable at runtime: it is built
+// from a span of bytes and reports its own size, here a one-byte length prefix followed by that many bytes.
+struct[[= rbe::id(8)]] msg_nonwirable {
+  std::span<std::byte const> bytes;
+
+  constexpr explicit msg_nonwirable(std::span<std::byte const> data) : bytes(data) { }
+
+  [[nodiscard]] constexpr auto size() const -> std::size_t { return bytes.size(); }
+};
 namespace dsrl {
 
-using any_test                = rbe::frames::dsrl::any<msg_1, msg_2, msg_3>;
-using any_test_with_heartbeat = rbe::frames::dsrl::any<msg_1, msg_2, msg_3, heartbeat>;
+using any_test                 = rbe::frames::dsrl::any<msg_1, msg_2, msg_3>;
+using any_test_with_heartbeat  = rbe::frames::dsrl::any<msg_1, msg_2, msg_3, heartbeat>;
+using any_test_with_heartbeat  = rbe::frames::dsrl::any<msg_1, msg_2, msg_3, heartbeat>;
+using any_test_with_nonwirable = rbe::frames::dsrl::any<msg_1, msg_2, msg_nonwirable>;
 
 } // namespace dsrl
